@@ -130,7 +130,45 @@
                             } catch (eScan) {}
                         }
                     }
-                    return origShowPnl.apply(this, arguments);
+                    var retPnl = origShowPnl.apply(this, arguments);
+                    if (key === 'main/SelectArmy') {
+                        setTimeout(function () {
+                            try {
+                                var vn = cc.find('Canvas/View');
+                                if (vn && vn.children) {
+                                    vn.children.forEach(function (ch) {
+                                        if (ch.name.indexOf('SelectArmy') !== -1 && ch._components) {
+                                            ch._components.forEach(function (c0) {
+                                                listProtoMethods(c0).forEach(function (m) {
+                                                    if (typeof c0[m] === 'function' && /enter|init|item|army|update|show/i.test(m)) {
+                                                        sendLog('SA_FN_' + m, c0[m].toString().slice(0, 2500));
+                                                    }
+                                                });
+                                            });
+                                        }
+                                    });
+                                }
+                            } catch (eSA2) {}
+                        }, 600);
+                    }
+                    if (key === 'area/AreaUI') {
+                        setTimeout(function () {
+                            try {
+                                var ghAr = getGameHpr();
+                                var acAr = ghAr && ghAr.world && ghAr.world.areaCenter;
+                                var ar = acAr && typeof acAr.getLookArea === 'function' ? acAr.getLookArea() : null;
+                                if (ar && !window.__JWM_AREA_DUMPED__) {
+                                    window.__JWM_AREA_DUMPED__ = true;
+                                    listProtoMethods(ar).forEach(function (am) {
+                                        if (typeof ar[am] === 'function' && /boss|flag|init/i.test(am)) {
+                                            sendLog('AREA_FN_' + am, ar[am].toString().slice(0, 2500));
+                                        }
+                                    });
+                                }
+                            } catch (eAr2) {}
+                        }, 400);
+                    }
+                    return retPnl;
                 };
                 sendLog('VH_HOOKED', 'showPnl wrapped');
                 if (typeof vh.showGameOver === 'function') {
@@ -193,6 +231,7 @@
                 { index: MOCK_MAIN_CITY_IDX, uid: 'p_1', point: { x: 3, y: 3 }, id: 3101, lv: 1, skinId: 0, curAnger: 0, treasures: [] }
             ],
             drillPawns: [],
+            curingPawns: [],
             state: 0,
             enterDir: 0,
             owner: '100001'
@@ -531,7 +570,7 @@
                                 if (cellN) {
                                     var attr = typeof cellN.getLandAttr === 'function' ? cellN.getLandAttr() : null;
                                     var jHp = typeof cellN.getJsonHp === 'function' ? cellN.getJsonHp() : null;
-                                    if (attr && attr.hp === -1) areaHp = [];
+                                    if (attr && attr.hp === -1) areaHp = [-1, -1];
                                     else if (jHp && jHp.length >= 2) areaHp = [jHp[0] || 1, jHp[1] || 1];
                                     else if (attr) areaHp = [attr.hp > 0 ? attr.hp : 10, attr.hp > 0 ? attr.hp : 10];
                                     if (attr) {
@@ -574,7 +613,7 @@
                                                             }
                                                             if (eqCands.length > 0) {
                                                                 var pickedEq = eqCands[Math.floor(Math.random() * eqCands.length)];
-                                                                pawns[0].equip = { uid: 'eq_boss_' + reqIdx, id: pickedEq.id, attrs: [] };
+                                                                pawns[0].equip = { uid: 'eq_boss_' + reqIdx, id: pickedEq.id, attrs: [{ attr: [1, 5] }] };
                                                             }
                                                         }
                                                     } catch (eEq) {}
@@ -617,6 +656,8 @@
                     if (r === 'game/HD_GetSelectArmys') {
                         mockPlayerArmys.forEach(function (a0) {
                             if (!Array.isArray(a0.pawns)) a0.pawns = [];
+                            if (!Array.isArray(a0.drillPawns)) a0.drillPawns = [];
+                            if (!Array.isArray(a0.curingPawns)) a0.curingPawns = [];
                             a0.pawns.forEach(function (p0) {
                                 if (!Array.isArray(p0.treasures)) p0.treasures = [];
                             });
@@ -684,6 +725,7 @@
                                     name: payload.armyName || ('Đội ' + (mockPlayerArmys.length + 1)),
                                     pawns: [],
                                     drillPawns: [],
+                                    curingPawns: [],
                                     state: 0,
                                     enterDir: 0,
                                     owner: mockUser.uid
@@ -1102,6 +1144,14 @@
                                                             if (typeof ghS.player.getSelectArmys === 'function') sendLog('PL_SELECT_ARMYS', ghS.player.getSelectArmys.toString().slice(0, 2500));
                                                         }
                                                         try {
+                                                            var eb1 = window.assetsMgr && window.assetsMgr.getJson('equipBase');
+                                                            var eb2 = window.assetsMgr && window.assetsMgr.getJson('equip');
+                                                            sendLog('EQ_TEST', 'equipBase=' + !!(eb1 && eb1.datas) + ' equip=' + !!(eb2 && eb2.datas));
+                                                            if (ghS && ghS.world && ghS.world.areaCenter && typeof ghS.world.areaCenter.reqAreaInfo === 'function') {
+                                                                ghS.world.areaCenter.reqAreaInfo(MOCK_MAIN_CITY_IDX);
+                                                            }
+                                                        } catch (eEQ) {}
+                                                        try {
                                                             var ac0 = ghS && ghS.world && ghS.world.areaCenter;
                                                             if (ac0 && typeof ac0.addArea === 'function' && !ac0.__jwmAddArea) {
                                                                 ac0.__jwmAddArea = true;
@@ -1196,6 +1246,24 @@
                                     });
                                 }
                                 if (wm && wm.areaCenter) {
+                                    if (typeof wm.areaCenter.addArea === 'function' && !wm.areaCenter.__jwmAddArea) {
+                                        wm.areaCenter.__jwmAddArea = true;
+                                        var origAA = wm.areaCenter.addArea;
+                                        wm.areaCenter.addArea = function () {
+                                            var ar = origAA.apply(this, arguments);
+                                            try {
+                                                if (ar && !window.__JWM_AREA_DUMPED__) {
+                                                    window.__JWM_AREA_DUMPED__ = true;
+                                                    listProtoMethods(ar).forEach(function (am) {
+                                                        if (typeof ar[am] === 'function' && /boss|flag|init/i.test(am)) {
+                                                            sendLog('AREA_FN_' + am, ar[am].toString().slice(0, 2500));
+                                                        }
+                                                    });
+                                                }
+                                            } catch (eAD) {}
+                                            return ar;
+                                        };
+                                    }
                                     if (typeof wm.areaCenter.drillPawnToServer === 'function') {
                                         sendLog('AC_DRILL_SRC', wm.areaCenter.drillPawnToServer.toString().slice(0, 2500));
                                     }
