@@ -54,3 +54,19 @@ Thay vì viết mọi thứ vào một hàm `handle_rpc` dài hàng trăm dòng,
 - [ ] Không có hàm nào hardcode tọa độ, thời gian, hay kết quả thắng/thua.
 - [ ] Mọi `NotifyType` số (`1..100`) và tên field `data_<type>` khớp 100% với `WorldModel.updateWorldInfoOne` và `AreaCenter.OnUpdateAreaInfo` trong `index.js`.
 - [ ] Mọi RPC chính (`HD_Entry`, `HD_AddAreaBuild`, `HD_UpAreaBuild`, `HD_DrillPawn`, `HD_OccupyCell`, `HD_CancelMarch`, `HD_MarchArrive`, `HD_OfflineBattleEnd`, `HD_StudySelect`, `HD_CeriResetSelect`) đều có test Python chạy pass trước khi deploy lên emulator.
+
+---
+
+## 5. Chiến lược làm lại từ đầu (1:1 với `NoviceServer` + `ArtofwarServer`)
+
+1. **Không tự nghĩ luồng mới — đối chiếu 1:1 với 2 server JS có sẵn trong `index.js`**:
+   - `NoviceServer`: dùng để đối chiếu toàn bộ luồng Thành Chính (`HD_AddAreaBuild`, `HD_UpAreaBuild`, `HD_DrillPawn`, `HD_StudySelect`, `HD_CeriResetSelect`, quản lý tài nguyên, `btQueues`, `pawnSlots`, `equipSlots`, `policySlots`).
+   - `ArtofwarServer`: dùng để đối chiếu toàn bộ luồng Thế Giới & Chiến Đấu (`HD_OccupyCell`, `HD_CancelMarch`, `addAreaArmy`, `setArmyPawnPosition`, `battleBegin`, `triggerBattleEnd`, `adjustmentPawnPos`, `addBattleDist` / `removeBattleDist`).
+2. **Bảng `NotifyType` chuẩn (trích từ `index.js`)**:
+   - `1 = OUTPUT`, `2 = ARMY_DIST`, `3 = ADD_CELL` (`data_3`), `4 = REMOVE_CELLS`
+   - `5 = BUILD_UP`, `6 = BT_QUEUE`, `8 = ADD_BUILD`, `10 = ADD_ARMY`, `12 = REMOVE_ARMY`
+   - `13 = ADD_MARCH`, `14 = REMOVE_MARCH`, `15 = AREA_BATTLE_BEGIN`, `16 = AREA_BATTLE_END`
+   - `17 = BATTLE_DIST` (`data_17: { index, uids }`), `19 = UPDATE_ARMY`, `90 = REMOVE_ARMY_BY_MARCH` (`data_90: armyUid`)
+3. **Cách bắt đầu nhanh ở máy mới**:
+   - `git pull` -> mở file `offline_mock/GAME_LOGIC_RULES.md` này làm prompt đầu tiên, yêu cầu đọc đối chiếu từng hàm trong `decrypted_js/assets/app/index.js` và dựng lại từng module + unit test trước khi chạy trên emulator.
+
