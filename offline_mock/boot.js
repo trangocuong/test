@@ -179,11 +179,14 @@
                 var area = ac && ac.getArea(sync.index);
                 if (sync.type === 'buildUp') {
                     if (area && typeof area.buildUp === 'function') area.buildUp(sync.uid, sync.lv);
-                    if (gh && gh.player && Array.isArray(gh.player.builds)) {
-                        gh.player.builds.forEach(function (pb) { if (pb.uid === sync.uid) pb.lv = sync.lv; });
+                    if (gh && gh.world && gh.world.player && typeof gh.world.player.updateMainBuildInfo === 'function') {
+                        gh.world.player.updateMainBuildInfo({ uid: sync.uid, id: sync.buildId, lv: sync.lv });
                     }
                 } else if (sync.type === 'addBuild') {
                     if (area && typeof area.addBuild === 'function') area.addBuild(sync.build);
+                    if (gh && gh.world && gh.world.player && typeof gh.world.player.updateMainBuildInfo === 'function' && sync.build) {
+                        gh.world.player.updateMainBuildInfo({ uid: sync.build.uid, id: sync.build.id, lv: sync.build.lv });
+                    }
                 } else if (sync.type === 'updateArmy') {
                     if (area) {
                         if (typeof area.getArmyByUid === 'function' && area.getArmyByUid(sync.army.uid)) {
@@ -192,38 +195,63 @@
                             area.addArmy(sync.army);
                         }
                     }
+                    if (sync.armyDist && gh && gh.world && gh.world.player && typeof gh.world.player.setArmyDistMap === 'function') {
+                        gh.world.player.setArmyDistMap(sync.armyDist);
+                    }
                 } else if (sync.type === 'occupyMarch' && gh && gh.world && typeof gh.world.OnUpdateWorldInfo === 'function') {
+                    window.__JWM_MARCH_TIMERS__ = window.__JWM_MARCH_TIMERS__ || {};
+                    if (ac && typeof ac.OnUpdateAreaInfo === 'function' && sync.march && sync.march.startIndex && sync.march.armyUid) {
+                        ac.OnUpdateAreaInfo({ type: 90, index: sync.march.startIndex, data_90: sync.march.armyUid });
+                    }
                     gh.world.OnUpdateWorldInfo({ list: [{ type: 13, data_13: sync.march }] });
-                    setTimeout(function () {
-                        try {
-                            var tgtIdx = sync.march && sync.march.targetIndex;
-                            gh.world.OnUpdateWorldInfo({
-                                list: [
-                                    { type: 14, data_14: sync.march },
-                                    { type: 17, data_17: { index: tgtIdx, isBattle: true } }
-                                ]
-                            });
-                            var startBattleInArea = function (arB, fromReq) {
-                                if (!arB) return;
-                                if (!fromReq && ac && typeof ac.OnUpdateAreaInfo === 'function') {
-                                    ac.OnUpdateAreaInfo({ type: 15, index: tgtIdx, data_15: sync.battleArea });
-                                }
-                            };
-                            if (ac) {
-                                var existing = ac.getArea(tgtIdx);
-                                if (existing) startBattleInArea(existing, false);
-                                else if (typeof ac.reqAreaInfo === 'function') {
-                                    ac.reqAreaInfo(tgtIdx).then(function (arB) { startBattleInArea(arB, true); });
-                                }
+                    var mUid = sync.march && sync.march.uid;
+                    var timerId = setTimeout(function () {
+                        if (mUid && window.__JWM_MARCH_TIMERS__) delete window.__JWM_MARCH_TIMERS__[mUid];
+                        callServerRpc('game/HD_MarchArrive', { marchUid: mUid }).then(function (resp) {
+                            if (resp && resp.clientSync) applyClientSync(resp.clientSync);
+                        });
+                    }, (sync.march && sync.march.needTime) || 58000);
+                    if (mUid) window.__JWM_MARCH_TIMERS__[mUid] = timerId;
+                } else if (sync.type === 'marchArrive' && gh && gh.world && typeof gh.world.OnUpdateWorldInfo === 'function') {
+                    try {
+                        var tgtIdx = sync.march && sync.march.targetIndex;
+                        gh.world.OnUpdateWorldInfo({
+                            list: [
+                                { type: 14, data_14: sync.march },
+                                { type: 17, data_17: { index: tgtIdx, uids: [sync.march && sync.march.armyUid] } }
+                            ]
+                        });
+                        var startBattleInArea = function (arB, fromReq) {
+                            if (!arB) return;
+                            if (!fromReq && ac && typeof ac.OnUpdateAreaInfo === 'function') {
+                                ac.OnUpdateAreaInfo({ type: 15, index: tgtIdx, data_15: sync.battleArea });
                             }
-                        } catch (eM) { sendLog('ERR', 'battle=' + String(eM)); }
-                    }, (sync.march && sync.march.needTime) || 2500);
+                        };
+                        if (ac) {
+                            var existing = ac.getArea(tgtIdx);
+                            if (existing) startBattleInArea(existing, false);
+                            else if (typeof ac.reqAreaInfo === 'function') {
+                                ac.reqAreaInfo(tgtIdx).then(function (arB) { startBattleInArea(arB, true); });
+                            }
+                        }
+                    } catch (eM) { sendLog('ERR', 'battle=' + String(eM)); }
+                } else if (sync.type === 'cancelMarch' && gh && gh.world) {
+                    if (sync.marchUid && window.__JWM_MARCH_TIMERS__ && window.__JWM_MARCH_TIMERS__[sync.marchUid]) {
+                        clearTimeout(window.__JWM_MARCH_TIMERS__[sync.marchUid]);
+                        delete window.__JWM_MARCH_TIMERS__[sync.marchUid];
+                    }
+                    if (typeof gh.world.OnUpdateWorldInfo === 'function') {
+                        gh.world.OnUpdateWorldInfo({ list: [{ type: 14, data_14: { uid: sync.marchUid } }] });
+                    }
+                    if (ac && sync.startIndex && sync.army && typeof ac.OnUpdateAreaInfo === 'function') {
+                        ac.OnUpdateAreaInfo({ type: 10, index: sync.startIndex, data_10: sync.army });
+                    }
                 } else if (sync.type === 'battleEnd' && gh && gh.world) {
                     var tgtEnd = sync.index;
                     if (typeof gh.world.OnUpdateWorldInfo === 'function') {
-                        var wList = [{ type: 17, data_17: { index: tgtEnd, isBattle: false } }];
+                        var wList = [{ type: 17, data_17: { index: tgtEnd, uids: [] } }];
                         if (sync.win) {
-                            wList.push({ type: 1, data_1: { index: tgtEnd, owner: mockUser.uid, cityId: 0 } });
+                            wList.push({ type: 3, data_3: { index: tgtEnd, owner: mockUser.uid, cityId: 0 } });
                         }
                         gh.world.OnUpdateWorldInfo({ list: wList });
                     }
@@ -232,6 +260,9 @@
                         if (arEnd && typeof arEnd.battleEnd === 'function') {
                             arEnd.battleEnd(sync.battleEndData);
                         }
+                    }
+                    if (sync.armyDist && gh.world.player && typeof gh.world.player.setArmyDistMap === 'function') {
+                        gh.world.player.setArmyDistMap(sync.armyDist);
                     }
                 }
             } catch (e) { }
@@ -344,6 +375,20 @@
                         };
                     }
                 } catch (eMeta) { }
+            } else if (r === 'game/HD_AddAreaBuild' && payload && payload.id) {
+                try {
+                    var acB = gh.world && gh.world.areaCenter;
+                    var arB = acB && acB.getArea(payload.index);
+                    if (arB && typeof arB.getBuildCanPlacePos === 'function') {
+                        var buildMod = window.__require && window.__require('BuildObj');
+                        var BCls = buildMod && (buildMod.default || buildMod);
+                        if (BCls) {
+                            var tmpB = new BCls().init(payload.index, 'tmp', cc.v2(0, 0), payload.id, 1);
+                            var posB = arB.getBuildCanPlacePos(tmpB);
+                            if (posB) meta = { placePoint: { x: posB.x, y: posB.y } };
+                        }
+                    }
+                } catch (eBM) { }
             }
 
             return callServerRpc(r, payload, meta).then(function (resp) {
@@ -464,7 +509,7 @@
                                 var origBEL = AClsP.battleEndByLocal;
                                 AClsP.battleEndByLocal = function () {
                                     var idxB = this.index;
-                                    var isOfflineRealBattle = idxB > 0 && this.fspModel && this.fspModel.battleController && !this.battleEndData;
+                                    var isOfflineRealBattle = idxB > 0 && !this.isForecast && this.fspModel && !this.fspModel.isLocal && this.fspModel.battleController && !this.battleEndData;
                                     var win = false;
                                     var pawnHps = {};
                                     if (isOfflineRealBattle) {
@@ -476,12 +521,12 @@
                                             fighters.forEach(function (f) {
                                                 var ent = f.entity;
                                                 if (!ent) return;
-                                                var dead = typeof f.isDie === 'function' ? f.isDie() : (f.hp <= 0);
+                                                var dead = typeof f.isDie === 'function' ? f.isDie() : (ent.curHp <= 0);
                                                 if (ent.owner === myUid) {
                                                     if (!dead) hasAlivePlayer = true;
                                                     if (ent.uid) {
-                                                        var curHp = typeof f.hp === 'number' ? f.hp : (ent.curHp || 1);
-                                                        var maxHp = typeof f.maxHp === 'number' ? f.maxHp : (ent.maxHp || 135);
+                                                        var curHp = typeof ent.curHp === 'number' ? ent.curHp : 1;
+                                                        var maxHp = typeof ent.getMaxHp === 'function' ? ent.getMaxHp() : (ent.maxHp || 135);
                                                         pawnHps[ent.uid] = [dead ? 1 : Math.max(1, Math.ceil(curHp)), Math.max(1, Math.ceil(maxHp))];
                                                     }
                                                 } else if (!dead) {

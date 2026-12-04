@@ -8,6 +8,7 @@ _CONFIG_FILES = {
     "equipBase": os.path.join(ASSETS_IMPORT_DIR, "8d", "8dd9e463-3302-4c9f-ae47-8629eb5c37ed.json"),
     "landAttr": os.path.join(ASSETS_IMPORT_DIR, "11", "11874ed4-5500-49f4-aa65-8f7757275cb2.json"),
     "buildBase": os.path.join(ASSETS_IMPORT_DIR, "f6", "f63b8949-ec08-47cb-8b52-c3d6e51e335e.json"),
+    "buildAttr": os.path.join(ASSETS_IMPORT_DIR, "fb", "fbb07fa4-8cec-4733-b230-9f214d32a557.json"),
     "pawnBase": os.path.join(ASSETS_IMPORT_DIR, "96", "96f23cac-a3b4-4faa-a511-5ad085735cc0.json"),
     "pawnAttr": os.path.join(ASSETS_IMPORT_DIR, "1d", "1d61cff8-a9d1-4e11-a5aa-a763545ef491.json"),
 }
@@ -30,6 +31,7 @@ class GameConfigs:
         self.equip_base = _load_json_asset(_CONFIG_FILES["equipBase"])
         self.land_attr = _load_json_asset(_CONFIG_FILES["landAttr"])
         self.build_base = _load_json_asset(_CONFIG_FILES["buildBase"])
+        self.build_attr = {it["id"]: it for it in _load_json_asset(_CONFIG_FILES["buildAttr"]) if "id" in it}
         self.pawn_base = _load_json_asset(_CONFIG_FILES["pawnBase"])
         self.pawn_base_map = {it["id"]: it for it in self.pawn_base if "id" in it}
         self.pawn_attr = {it["id"]: it for it in _load_json_asset(_CONFIG_FILES["pawnAttr"]) if "id" in it}
@@ -46,6 +48,15 @@ class GameConfigs:
         if item and item.get("attack_speed"):
             return int(item["attack_speed"])
         return 6
+
+    def get_pawn_march_speed(self, pawn_id):
+        item = self.pawn_base_map.get(int(pawn_id))
+        if item and item.get("march_speed"):
+            return int(item["march_speed"])
+        return 62
+
+    def get_build_attr(self, build_id, lv):
+        return self.build_attr.get(int(build_id) * 1000 + int(lv)) or {}
 
     def get_pawn_candidates_for_slot_lv(self, slot_lv, exclude_ids=None, count=3):
         excluded = set(exclude_ids or [])
@@ -67,6 +78,37 @@ class GameConfigs:
             ]
         random.shuffle(cands)
         return cands[:count]
+
+    def get_equip_candidates_for_slot_lv(self, slot_lv, exclude_ids=None, count=3):
+        excluded = set(exclude_ids or [])
+        target_str = str(slot_lv)
+        cands = []
+        for item in self.equip_base:
+            eid = item.get("id")
+            if not eid or eid in excluded or not item.get("random"):
+                continue
+            lvs = [x.strip() for x in str(item.get("need_build_lv") or "").split(",") if x.strip()]
+            if target_str in lvs:
+                cands.append(eid)
+        if not cands:
+            cands = [it["id"] for it in self.equip_base if it.get("id") and it["id"] not in excluded and it.get("random")]
+        random.shuffle(cands)
+        return cands[:count]
+
+    def parse_cost_str(self, cost_str):
+        """Parse '1,0,113|2,0,50' into list of (res_type, sub_id, amount)."""
+        out = []
+        if not cost_str:
+            return out
+        for tok in str(cost_str).split("|"):
+            ps = [x.strip() for x in tok.split(",")]
+            if len(ps) >= 3 and ps[0].isdigit() and ps[2].isdigit():
+                out.append((int(ps[0]), int(ps[1]) if ps[1].isdigit() else 0, int(ps[2])))
+        return out
+
+    def get_pawn_drill_cost(self, pawn_id):
+        item = self.pawn_base_map.get(int(pawn_id))
+        return self.parse_cost_str(item.get("drill_cost") if item else "")
 
     def get_initial_builds(self, city_index):
         """Return default city buildings that have no prerequisite conditions."""

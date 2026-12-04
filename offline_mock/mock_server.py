@@ -48,21 +48,51 @@ class GameServerState:
         self.builds = self.cfg.get_initial_builds(MAIN_CITY_INDEX)
         self.unlock_pawn_ids = [3101]
         self.pawn_slots = self._init_default_pawn_slots()
+        self.equip_slots = self._init_default_equip_slots()
+        self.policy_slots = self._init_default_policy_slots()
         self.armys = []
         self.owned_cells = [MAIN_CITY_INDEX]
         self.active_battles = {}
         self._seq = 100
         self._load_state()
+        self._heal_main_city_armys()
 
     def _init_default_pawn_slots(self):
         slots = {
-            "1": {"lv": 1, "id": 3101, "selectIds": []},
+            "1": {"lv": 1, "id": 3101, "selectIds": [], "resetCount": 0},
         }
         excluded = [3101]
         for lv in (2, 5, 8, 12):
             cands = self.cfg.get_pawn_candidates_for_slot_lv(lv, exclude_ids=excluded, count=3)
-            slots[str(lv)] = {"lv": lv, "id": 0, "selectIds": cands}
+            slots[str(lv)] = {"lv": lv, "id": 0, "selectIds": cands, "resetCount": 0}
         return slots
+
+    def _init_default_equip_slots(self):
+        slots = {}
+        for lv in (1, 3, 5, 7, 10, 12, 14, 16, 18, 20):
+            cands = self.cfg.get_equip_candidates_for_slot_lv(lv, count=3)
+            slots[str(lv)] = {"lv": lv, "id": 0, "selectIds": cands, "resetCount": 0}
+        return slots
+
+    def _init_default_policy_slots(self):
+        return {
+            str(lv): {"lv": lv, "id": 0, "selectIds": [], "resetCount": 0}
+            for lv in (3, 5, 10, 15, 20)
+        }
+
+    def _heal_main_city_armys(self):
+        for a in self.armys:
+            if a.get("index") == MAIN_CITY_INDEX:
+                for p in a.get("pawns", []):
+                    mhp = self.cfg.get_pawn_max_hp(p["id"], p.get("lv", 1))
+                    p["hp"] = [mhp, mhp]
+
+    def _build_army_dist(self):
+        dist = {}
+        for a in self.armys:
+            idx = str(a.get("index", MAIN_CITY_INDEX))
+            dist.setdefault(idx, []).append(a["uid"])
+        return {idx: {"list": uids} for idx, uids in dist.items()}
 
     def _load_state(self):
         if not os.path.exists(SAVE_FILE_PATH):
@@ -76,6 +106,12 @@ class GameServerState:
                 self.unlock_pawn_ids = st["unlock_pawn_ids"]
             if isinstance(st.get("pawn_slots"), dict):
                 self.pawn_slots = st["pawn_slots"]
+            if isinstance(st.get("equip_slots"), dict):
+                self.equip_slots = st["equip_slots"]
+            if isinstance(st.get("policy_slots"), dict):
+                self.policy_slots = st["policy_slots"]
+            if isinstance(st.get("gold"), int):
+                self.user["gold"] = st["gold"]
             if isinstance(st.get("armys"), list):
                 self.armys = st["armys"]
             if isinstance(st.get("owned_cells"), list):
@@ -93,6 +129,9 @@ class GameServerState:
                         "builds": self.builds,
                         "unlock_pawn_ids": self.unlock_pawn_ids,
                         "pawn_slots": self.pawn_slots,
+                        "equip_slots": self.equip_slots,
+                        "policy_slots": self.policy_slots,
+                        "gold": self.user["gold"],
                         "armys": self.armys,
                         "owned_cells": self.owned_cells,
                         "seq": self._seq,
@@ -103,6 +142,27 @@ class GameServerState:
                 )
         except Exception:
             pass
+
+    def _resolve_area_hp(self, meta):
+        attr = meta.get("landAttr") or {}
+        j_hp = meta.get("jsonHp")
+        if attr.get("hp") == -1:
+            return [-1, -1]
+        if isinstance(j_hp, (int, float)) and j_hp > 0:
+            v = int(j_hp)
+            return [v, v]
+        if isinstance(j_hp, list) and len(j_hp) >= 2:
+            return [j_hp[0] or 1, j_hp[1] or 1]
+        hp_val = attr.get("hp") or 1
+        return [hp_val, hp_val]
+
+    def _calc_enter_dir(self, start_idx, target_idx):
+        sx, sy = int(start_idx) % 600, int(start_idx) // 600
+        tx, ty = int(target_idx) % 600, int(target_idx) // 600
+        dx, dy = tx - sx, ty - sy
+        if dy != 0 and abs(dy) >= abs(dx):
+            return 2 if dy >= 0 else 0
+        return 3 if dx >= 0 else 1
 
     def _next_id(self):
         self._seq += 1
@@ -179,11 +239,14 @@ class GameServerState:
                     "mainCityIndex": MAIN_CITY_INDEX,
                     "stamina": 200,
                     "isSettled": False,
-                    "landCount": 1,
+                    "landCount": len(self.owned_cells),
                     "builds": self.builds,
                     "unlockPawnIds": self.unlock_pawn_ids,
                     "unlockEquipIds": [],
                     "pawnSlots": self.pawn_slots,
+                    "equipSlots": self.equip_slots,
+                    "policySlots": self.policy_slots,
+                    "armyDistMap": self._build_army_dist(),
                 }
                 world_obj = {
                     "mapId": 13,
@@ -268,16 +331,9 @@ class GameServerState:
                     }
 
                 attr = meta.get("landAttr") or {}
-                j_hp = meta.get("jsonHp") or []
                 land_type = meta.get("landType") or 3
                 is_boss = attr.get("hp") == -1
-                if is_boss:
-                    area_hp = [-1, -1]
-                elif len(j_hp) >= 2:
-                    area_hp = [j_hp[0] or 1, j_hp[1] or 1]
-                else:
-                    hp_val = attr.get("hp") or 1
-                    area_hp = [hp_val, hp_val]
+                area_hp = self._resolve_area_hp(meta)
 
                 armys_str = (
                     attr.get(f"armys_{land_type}")
@@ -339,9 +395,11 @@ class GameServerState:
                 }
 
             if route == "game/HD_GetPlayerArmys":
+                self._heal_main_city_armys()
                 return {"ecode": 0, "err": "", "data": {"list": self.armys}}
 
             if route == "game/HD_GetSelectArmys":
+                self._heal_main_city_armys()
                 return {
                     "ecode": 0,
                     "err": "",
@@ -351,27 +409,56 @@ class GameServerState:
             if route == "game/HD_UpAreaBuild":
                 uid = payload.get("uid")
                 up_idx = payload.get("index") or MAIN_CITY_INDEX
-                new_lv = 2
-                for b in self.builds:
-                    if b["uid"] == uid:
-                        b["lv"] = (b.get("lv") or 1) + 1
-                        new_lv = b["lv"]
-                        break
+                target_b = next((b for b in self.builds if b["uid"] == uid), None)
+                if not target_b:
+                    return {"ecode": 1, "err": "ecode.500009", "data": None}
+                cur_lv = target_b.get("lv") or 1
+                bid = target_b.get("id")
+                if bid != 2000:
+                    main_b = next((b for b in self.builds if b.get("id") == 2000), None)
+                    main_lv = main_b.get("lv", 1) if main_b else 1
+                    if cur_lv >= main_lv:
+                        return {"ecode": 1, "err": "ecode.500072", "data": None}
+                b_attr = self.cfg.get_build_attr(bid, cur_lv)
+                prep = str(b_attr.get("prep_cond") or "").strip()
+                if prep:
+                    for cond_tok in prep.split("|"):
+                        ps = [x.strip() for x in cond_tok.split(",")]
+                        if len(ps) >= 3 and ps[0] == "4":
+                            req_bid, req_lv = int(ps[1]), int(ps[2])
+                            req_b = next((b for b in self.builds if b.get("id") == req_bid), None)
+                            if not req_b or (req_b.get("lv") or 0) < req_lv:
+                                return {"ecode": 1, "err": "ecode.500072", "data": None}
+                target_b["lv"] = cur_lv + 1
+                new_lv = target_b["lv"]
                 self._save_state()
                 return {
                     "ecode": 0,
                     "err": "",
                     "data": {"output": None, "queues": []},
-                    "clientSync": {"type": "buildUp", "index": up_idx, "uid": uid, "lv": new_lv},
+                    "clientSync": {"type": "buildUp", "index": up_idx, "uid": uid, "buildId": bid, "lv": new_lv},
                 }
 
             if route == "game/HD_AddAreaBuild":
                 add_idx = payload.get("index") or MAIN_CITY_INDEX
                 bid = payload.get("id")
+                pt = meta.get("placePoint")
+                if not (isinstance(pt, dict) and "x" in pt and "y" in pt):
+                    used = {(b["point"]["x"], b["point"]["y"]) for b in self.builds if b.get("point")}
+                    pt = {"x": 1, "y": 2}
+                    for cy in range(1, 6):
+                        found = False
+                        for cx in range(1, 6):
+                            if (cx, cy) not in used:
+                                pt = {"x": cx, "y": cy}
+                                found = True
+                                break
+                        if found:
+                            break
                 nb = {
                     "index": add_idx,
                     "uid": f"b_{bid}_{self._next_id()}",
-                    "point": {"x": 1, "y": 2},
+                    "point": {"x": int(pt["x"]), "y": int(pt["y"])},
                     "id": bid,
                     "lv": 1,
                 }
@@ -394,10 +481,17 @@ class GameServerState:
                             tgt = a
                             break
                 if tgt is None:
+                    used_names = {a.get("name") for a in self.armys}
+                    req_name = payload.get("armyName")
+                    if not req_name or req_name in used_names:
+                        n_i = 1
+                        while f"Đội {n_i}" in used_names:
+                            n_i += 1
+                        req_name = f"Đội {n_i}"
                     tgt = {
                         "index": d_idx,
-                        "uid": army_uid or f"army_{len(self.armys) + 1}",
-                        "name": payload.get("armyName") or f"Đội {len(self.armys) + 1}",
+                        "uid": army_uid or f"army_{self._next_id()}",
+                        "name": req_name,
                         "pawns": [],
                         "drillPawns": [],
                         "curingPawns": [],
@@ -431,7 +525,12 @@ class GameServerState:
                         "army": tgt,
                         "upRecruitPawnCount": 0,
                     },
-                    "clientSync": {"type": "updateArmy", "index": d_idx, "army": tgt},
+                    "clientSync": {
+                        "type": "updateArmy",
+                        "index": d_idx,
+                        "army": tgt,
+                        "armyDist": self._build_army_dist(),
+                    },
                 }
 
             if route == "game/HD_MoveAreaPawns":
@@ -471,6 +570,15 @@ class GameServerState:
                 start_idx = indexs[0] if indexs else MAIN_CITY_INDEX
                 army_name = "Đội 1"
                 role_id = 3101
+                enter_dir = self._calc_enter_dir(start_idx, target)
+                pass_points = {
+                    0: {"x": 5, "y": 10},
+                    1: {"x": 10, "y": 5},
+                    2: {"x": 5, "y": 0},
+                    3: {"x": 0, "y": 5},
+                }
+                gate_pt = pass_points.get(enter_dir, {"x": 5, "y": 0})
+
                 atk_army = None
                 for a in self.armys:
                     if a["uid"] == army_uid:
@@ -479,22 +587,18 @@ class GameServerState:
                             role_id = a["pawns"][0].get("id") or 3101
                         atk_army = json.loads(json.dumps(a))
                         atk_army["index"] = target
-                        atk_army["enterDir"] = 2
+                        atk_army["enterDir"] = enter_dir
                         atk_army["state"] = 2
+                        for p in atk_army.get("pawns", []):
+                            p["index"] = target
+                            p["point"] = dict(gate_pt)
                         break
 
                 # Build defender NPC army from meta
                 attr = meta.get("landAttr") or {}
-                j_hp = meta.get("jsonHp") or []
                 land_type = meta.get("landType") or 3
                 is_boss = attr.get("hp") == -1
-                if is_boss:
-                    area_hp = [-1, -1]
-                elif len(j_hp) >= 2:
-                    area_hp = [j_hp[0] or 1, j_hp[1] or 1]
-                else:
-                    hp_val = attr.get("hp") or 1
-                    area_hp = [hp_val, hp_val]
+                area_hp = self._resolve_area_hp(meta)
                 armys_str = (
                     attr.get(f"armys_{land_type}")
                     or attr.get("armys_3")
@@ -584,34 +688,91 @@ class GameServerState:
                     "isBattleEndTime": False,
                     "useBuildSkinMap": {},
                 }
-                self.active_battles[target] = battle_area
+                sx, sy = int(start_idx) % 600, int(start_idx) // 600
+                tx, ty = int(target) % 600, int(target) // 600
+                dist = abs(tx - sx) + abs(ty - sy)
+                march_speed = 62
+                if atk_army and atk_army.get("pawns"):
+                    march_speed = min(self.cfg.get_pawn_march_speed(p["id"]) for p in atk_army["pawns"])
+                need_time = max(1000, (3600000 * dist) // max(1, march_speed))
+
                 march_uid = f"march_{self._next_id()}"
+                march_obj = {
+                    "uid": march_uid,
+                    "owner": self.uid,
+                    "armyUid": army_uid,
+                    "armyName": army_name,
+                    "roleId": role_id,
+                    "armyIndex": start_idx,
+                    "startIndex": start_idx,
+                    "targetIndex": target,
+                    "needTime": need_time,
+                    "surplusTime": need_time,
+                }
+                if not hasattr(self, "active_marches"):
+                    self.active_marches = {}
+                self.active_marches[march_uid] = {
+                    "uid": march_uid,
+                    "target": target,
+                    "startIndex": start_idx,
+                    "armyUid": army_uid,
+                    "march": march_obj,
+                    "battle_area": battle_area,
+                }
                 return {
                     "ecode": 0,
                     "err": "",
                     "data": {},
                     "clientSync": {
                         "type": "occupyMarch",
-                        "march": {
-                            "uid": march_uid,
-                            "owner": self.uid,
-                            "armyUid": army_uid,
-                            "armyName": army_name,
-                            "roleId": role_id,
-                            "armyIndex": start_idx,
-                            "startIndex": start_idx,
-                            "targetIndex": target,
-                            "needTime": 2500,
-                            "surplusTime": 2500,
-                        },
+                        "march": march_obj,
+                    },
+                }
+
+            if route == "game/HD_MarchArrive":
+                m_uid = payload.get("marchUid")
+                m_info = getattr(self, "active_marches", {}).pop(m_uid, None)
+                if not m_info:
+                    return {"ecode": 0, "err": "", "data": {}}
+                tgt_idx = m_info["target"]
+                battle_area = m_info["battle_area"]
+                self.active_battles[tgt_idx] = battle_area
+                return {
+                    "ecode": 0,
+                    "err": "",
+                    "data": {},
+                    "clientSync": {
+                        "type": "marchArrive",
+                        "march": m_info["march"],
                         "battleArea": battle_area,
                     },
                 }
+
+            if route == "game/HD_CancelMarch":
+                m_uid = payload.get("uid")
+                m_info = getattr(self, "active_marches", {}).pop(m_uid, None)
+                if m_info:
+                    self.active_battles.pop(m_info["target"], None)
+                    army_obj = next((a for a in self.armys if a["uid"] == m_info["armyUid"]), None)
+                    return {
+                        "ecode": 0,
+                        "err": "",
+                        "data": {},
+                        "clientSync": {
+                            "type": "cancelMarch",
+                            "marchUid": m_uid,
+                            "startIndex": m_info["startIndex"],
+                            "army": army_obj,
+                        },
+                    }
+                return {"ecode": 0, "err": "", "data": {}}
 
             if route == "game/HD_OfflineBattleEnd":
                 target = payload.get("index")
                 win = bool(payload.get("win"))
                 pawn_hps = payload.get("pawnHps") or {}  # {uid: [cur, max]}
+                if target not in self.active_battles:
+                    return {"ecode": 0, "err": "", "data": {}}
                 battle_area = self.active_battles.pop(target, None)
                 if win and target is not None and target not in self.owned_cells:
                     self.owned_cells.append(target)
@@ -667,6 +828,7 @@ class GameServerState:
                         "type": "battleEnd",
                         "index": target,
                         "win": win,
+                        "armyDist": self._build_army_dist(),
                         "battleEndData": {
                             "attacker": self.uid,
                             "data": area_data,
@@ -680,31 +842,49 @@ class GameServerState:
             if route == "game/HD_StudySelect":
                 lv = payload.get("lv")
                 pid = payload.get("id")
+                tp = payload.get("tp", 2)
                 key = str(lv)
-                if key in self.pawn_slots and pid:
-                    self.pawn_slots[key]["id"] = int(pid)
-                    self.pawn_slots[key]["selectIds"] = []
-                    if int(pid) not in self.unlock_pawn_ids:
+                slots = self.pawn_slots if tp == 2 else (self.equip_slots if tp == 3 else self.policy_slots)
+                if key in slots and pid:
+                    slots[key]["id"] = int(pid)
+                    slots[key]["selectIds"] = []
+                    if tp == 2 and int(pid) not in self.unlock_pawn_ids:
                         self.unlock_pawn_ids.append(int(pid))
                     self._save_state()
                 return {
                     "ecode": 0,
                     "err": "",
-                    "data": {"slots": self.pawn_slots},
+                    "data": {"slots": slots},
                 }
 
             if route == "game/HD_CeriResetSelect":
                 lv = payload.get("lv")
+                tp = payload.get("tp", 2)
                 key = str(lv)
-                excluded = [s["id"] for s in self.pawn_slots.values() if s.get("id")]
-                cands = self.cfg.get_pawn_candidates_for_slot_lv(lv, exclude_ids=excluded, count=3)
-                if key in self.pawn_slots:
-                    self.pawn_slots[key]["selectIds"] = cands
+                slots = self.pawn_slots if tp == 2 else (self.equip_slots if tp == 3 else self.policy_slots)
+                slot = slots.get(key)
+                if slot:
+                    rc = int(slot.get("resetCount") or 0)
+                    if rc > 0:
+                        if self.user["gold"] < 50:
+                            return {"ecode": 1, "err": "ecode.gold_not_enough", "data": {}}
+                        self.user["gold"] -= 50
+                    slot["resetCount"] = rc + 1
+                    excluded = [s["id"] for s in slots.values() if s.get("id")]
+                    if tp == 2:
+                        cands = self.cfg.get_pawn_candidates_for_slot_lv(lv, exclude_ids=excluded, count=3)
+                    elif tp == 3:
+                        cands = self.cfg.get_equip_candidates_for_slot_lv(lv, exclude_ids=excluded, count=3)
+                    else:
+                        cands = []
+                    slot["selectIds"] = cands
                     self._save_state()
+                else:
+                    cands = []
                 return {
                     "ecode": 0,
                     "err": "",
-                    "data": {"selectIds": cands},
+                    "data": {"selectIds": cands, "gold": self.user["gold"]},
                 }
 
             if route in ("game/HD_CheckArmyName", "game/HD_MoveCellArmy"):
