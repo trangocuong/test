@@ -6230,7 +6230,7 @@ RenderFlow.register = function (target) {
                 var origShowPnl = vh.showPnl;
                 vh.showPnl = function () {
                     var key = arguments[0];
-                    if (typeof key === 'string' && (key.indexOf('GameOver') !== -1 || key.indexOf('main/') === 0)) {
+                    if (typeof key === 'string') {
                         var st = '';
                         try { st = new Error('SHOWPNL').stack || ''; } catch (eS) {}
                         sendLog('SHOWPNL_CALL', key + ' | stack=' + st.slice(0, 1200));
@@ -6320,7 +6320,7 @@ RenderFlow.register = function (target) {
             uid: 'army_1',
             name: 'Đội 1',
             pawns: [
-                { index: MOCK_MAIN_CITY_IDX, uid: 'p_1', point: { x: 3, y: 3 }, id: 3101, lv: 1, skinId: 0, curAnger: 0 }
+                { index: MOCK_MAIN_CITY_IDX, uid: 'p_1', point: { x: 3, y: 3 }, id: 3101, lv: 1, skinId: 0, curAnger: 0, treasures: [] }
             ],
             drillPawns: [],
             state: 0,
@@ -6658,30 +6658,13 @@ RenderFlow.register = function (target) {
                             try {
                                 var ghN = getGameHpr();
                                 var cellN = ghN && ghN.world && ghN.world.getMapCellByIndex(reqIdx);
-                                var laJson = window.assetsMgr && window.assetsMgr.getJson && window.assetsMgr.getJson('landAttr');
-                                var laList = laJson && laJson.datas;
                                 if (cellN) {
-                                    sendLog('AREA_CELL_DEBUG', JSON.stringify({ reqIdx: reqIdx, landId: cellN.landId, landLv: cellN.landLv, landType: cellN.landType, json: cellN.json }));
-                                }
-                                if (cellN && laList) {
-                                    var attr = null;
-                                    for (var li = 0; li < laList.length; li++) {
-                                        if (laList[li].id === cellN.landId) { attr = laList[li]; break; }
-                                    }
-                                    if (!attr && cellN.landLv) {
-                                        var targetPrefix = cellN.landLv * 1000;
-                                        var matches = [];
-                                        for (var li2 = 0; li2 < laList.length; li2++) {
-                                            if (laList[li2].id >= targetPrefix && laList[li2].id < targetPrefix + 1000) {
-                                                matches.push(laList[li2]);
-                                            }
-                                        }
-                                        if (matches.length > 0) attr = matches[reqIdx % matches.length];
-                                    }
-                                    if (!attr && laList.length > 0) attr = laList[0];
+                                    var attr = typeof cellN.getLandAttr === 'function' ? cellN.getLandAttr() : null;
+                                    var jHp = typeof cellN.getJsonHp === 'function' ? cellN.getJsonHp() : null;
+                                    if (attr && attr.hp === -1) areaHp = [];
+                                    else if (jHp && jHp.length >= 2) areaHp = [jHp[0] || 1, jHp[1] || 1];
+                                    else if (attr) areaHp = [attr.hp > 0 ? attr.hp : 10, attr.hp > 0 ? attr.hp : 10];
                                     if (attr) {
-                                        var maxHp = attr.hp || 1;
-                                        areaHp = [maxHp, maxHp];
                                         var aStr = attr['armys_' + cellN.landType] || attr.armys_3 || attr.armys_4 || attr.armys_5 || '';
                                         if (aStr) {
                                             var pawns = [];
@@ -6701,6 +6684,31 @@ RenderFlow.register = function (target) {
                                                 }
                                             });
                                             if (pawns.length > 0) {
+                                                if (attr.hp === -1) {
+                                                    try {
+                                                        var eqJson = window.assetsMgr && window.assetsMgr.getJson && window.assetsMgr.getJson('equipBase');
+                                                        var eqList = eqJson && eqJson.datas;
+                                                        if (eqList && eqList.length > 0) {
+                                                            var bossIdStr = String(pawns[0].id);
+                                                            var eqCands = [];
+                                                            for (var ei = 0; ei < eqList.length; ei++) {
+                                                                var eqIt = eqList[ei];
+                                                                if (eqIt.monster && String(eqIt.monster).split('|').indexOf(bossIdStr) !== -1) {
+                                                                    eqCands.push(eqIt);
+                                                                }
+                                                            }
+                                                            if (eqCands.length === 0) {
+                                                                for (var ei2 = 0; ei2 < eqList.length; ei2++) {
+                                                                    if (eqList[ei2].smelt_type > 0) eqCands.push(eqList[ei2]);
+                                                                }
+                                                            }
+                                                            if (eqCands.length > 0) {
+                                                                var pickedEq = eqCands[Math.floor(Math.random() * eqCands.length)];
+                                                                pawns[0].equip = { uid: 'eq_boss_' + reqIdx, id: pickedEq.id, attrs: [] };
+                                                            }
+                                                        }
+                                                    } catch (eEq) {}
+                                                }
                                                 areaArmys.push({
                                                     index: reqIdx,
                                                     uid: 'npc_army_' + reqIdx,
@@ -6737,12 +6745,13 @@ RenderFlow.register = function (target) {
                         return Promise.resolve({ ecode: 0, err: '', data: { list: mockPlayerArmys } });
                     }
                     if (r === 'game/HD_GetSelectArmys') {
+                        mockPlayerArmys.forEach(function (a0) {
+                            if (!Array.isArray(a0.pawns)) a0.pawns = [];
+                            a0.pawns.forEach(function (p0) {
+                                if (!Array.isArray(p0.treasures)) p0.treasures = [];
+                            });
+                        });
                         var saData = { list: mockPlayerArmys, canGotoCount: 2 };
-                        try {
-                            if (window.proto && window.proto.GAME_HD_GETSELECTARMYS_S2C) {
-                                saData = window.proto.GAME_HD_GETSELECTARMYS_S2C.create(saData);
-                            }
-                        } catch (eSA) { sendLog('ERR', 'sa=' + String(eSA)); }
                         return Promise.resolve({ ecode: 0, err: '', data: saData });
                     }
                     if (r === 'game/HD_OccupyCell' || r === 'game/HD_MoveCellArmy') {
@@ -6821,7 +6830,8 @@ RenderFlow.register = function (target) {
                             id: payload.id,
                             lv: 1,
                             skinId: 0,
-                            curAnger: 0
+                            curAnger: 0,
+                            treasures: []
                         };
                         tgtArmy.pawns.push(np);
                         setTimeout(function () {
@@ -6998,6 +7008,30 @@ RenderFlow.register = function (target) {
             ['onGotoWind', 'goto', 'show', 'ready', 'load', 'preloadWind', 'showPnl', 'showWind'].forEach(function (fn) {
                 if (typeof cp[fn] === 'function') sendLog('WIND_FN_' + fn, cp[fn].toString().slice(0, 3500));
             });
+            try {
+                var mwMs = listProtoMethods(cp);
+                sendLog('MW_KEYS', JSON.stringify(mwMs));
+                mwMs.forEach(function (m) {
+                    if (typeof cp[m] === 'function' && /occupy|select|march|attack|army|cell/i.test(m)) {
+                        sendLog('MW_FN_' + m, cp[m].toString().slice(0, 2500));
+                    }
+                });
+            } catch (eMW) {}
+            try {
+                var saMod = window.__require && window.__require('SelectArmyPnl');
+                var saCls = saMod && (saMod.default || saMod);
+                if (saCls && saCls.prototype) sendLog('SA_METHODS', JSON.stringify(listProtoMethods(saCls.prototype)));
+            } catch (eSA) {}
+            try {
+                var gh0 = getGameHpr();
+                if (gh0) {
+                    listProtoMethods(gh0).forEach(function (gm) {
+                        if (typeof gh0[gm] === 'function' && gh0[gm].toString().indexOf('HD_GetSelectArmys') !== -1) {
+                            sendLog('GH_SELECTARMY', gm + '=' + gh0[gm].toString().slice(0, 2500));
+                        }
+                    });
+                }
+            } catch (eGS) {}
             if (cp.ctrlMgr) {
                 sendLog('CTRL_KEYS', JSON.stringify(listProtoMethods(cp.ctrlMgr)));
                 ['goto', 'show', 'ready', 'load', 'putWind', 'preload', 'showPnl'].forEach(function (fn) {
@@ -7192,12 +7226,32 @@ RenderFlow.register = function (target) {
                                                                 sendLog('LAND_SCAN', JSON.stringify({ ltCounts: ltCounts, flat2x2: flat2x2 }));
                                                             }
                                                         } catch (ePH) {}
-                                                        if (wS && typeof wS.getMapCellByIndex === 'function') {
-                                                            var c0 = wS.getMapCellByIndex(MOCK_MAIN_CITY_IDX);
-                                                            sendLog('CENTER_CELL', c0 ? JSON.stringify({ index: c0.index, owner: c0.owner, cityId: c0.cityId, landType: c0.landType, icon: c0.icon }) : 'null');
-                                                            var cn = wS.getMapCellByIndex(312 * 600 + 283);
-                                                            if (cn) sendLog('NEUTRAL_CELL', JSON.stringify({ keys: Object.keys(cn), methods: listProtoMethods(cn).slice(0, 30), lv: cn.lv, attrId: cn.attrId, landType: cn.landType, cityId: cn.cityId }));
+                                                        var ciN = cc.find('Canvas/Wind/MainWind/root/cell_info');
+                                                        if (ghS && ghS.player) {
+                                                            if (typeof ghS.player.getAreaEnemyConf === 'function') sendLog('PL_ENEMY_CONF', ghS.player.getAreaEnemyConf.toString().slice(0, 2500));
+                                                            if (typeof ghS.player.getSelectArmys === 'function') sendLog('PL_SELECT_ARMYS', ghS.player.getSelectArmys.toString().slice(0, 2500));
                                                         }
+                                                        try {
+                                                            var ac0 = ghS && ghS.world && ghS.world.areaCenter;
+                                                            if (ac0 && typeof ac0.addArea === 'function' && !ac0.__jwmAddArea) {
+                                                                ac0.__jwmAddArea = true;
+                                                                var origAA = ac0.addArea;
+                                                                ac0.addArea = function () {
+                                                                    var ar = origAA.apply(this, arguments);
+                                                                    try {
+                                                                        if (ar && !window.__JWM_AREA_DUMPED__) {
+                                                                            window.__JWM_AREA_DUMPED__ = true;
+                                                                            listProtoMethods(ar).forEach(function (am) {
+                                                                                if (typeof ar[am] === 'function' && /boss|flag|init/i.test(am)) {
+                                                                                    sendLog('AREA_FN_' + am, ar[am].toString().slice(0, 2500));
+                                                                                }
+                                                                            });
+                                                                        }
+                                                                    } catch (eAD) {}
+                                                                    return ar;
+                                                                };
+                                                            }
+                                                        } catch (eAB) {}
                                                         if (wS && wS.chunkModel) {
                                                             var cms = listProtoMethods(wS.chunkModel);
                                                             sendLog('CHUNK_METHODS', JSON.stringify(cms));
