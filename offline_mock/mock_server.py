@@ -10,6 +10,7 @@ from game_configs import GameConfigs
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 BOOT_JS_PATH = os.path.join(BASE_DIR, "boot.js")
 LOG_FILE_PATH = os.path.join(BASE_DIR, "captured_logs.jsonl")
+SAVE_FILE_PATH = os.path.join(BASE_DIR, "save_state.json")
 HOST = "127.0.0.1"
 PORT = 8080
 
@@ -46,31 +47,62 @@ class GameServerState:
         }
         self.builds = self.cfg.get_initial_builds(MAIN_CITY_INDEX)
         self.unlock_pawn_ids = [3101]
-        self.armys = [
-            {
-                "index": MAIN_CITY_INDEX,
-                "uid": "army_1",
-                "name": "Đội 1",
-                "pawns": [
-                    {
-                        "index": MAIN_CITY_INDEX,
-                        "uid": "p_1",
-                        "point": {"x": 3, "y": 3},
-                        "id": 3101,
-                        "lv": 1,
-                        "skinId": 0,
-                        "curAnger": 0,
-                        "treasures": [],
-                    }
-                ],
-                "drillPawns": [],
-                "curingPawns": [],
-                "state": 0,
-                "enterDir": 0,
-                "owner": self.uid,
-            }
-        ]
+        self.pawn_slots = self._init_default_pawn_slots()
+        self.armys = []
+        self.owned_cells = [MAIN_CITY_INDEX]
+        self.active_battles = {}
         self._seq = 100
+        self._load_state()
+
+    def _init_default_pawn_slots(self):
+        slots = {
+            "1": {"lv": 1, "id": 3101, "selectIds": []},
+        }
+        excluded = [3101]
+        for lv in (2, 5, 8, 12):
+            cands = self.cfg.get_pawn_candidates_for_slot_lv(lv, exclude_ids=excluded, count=3)
+            slots[str(lv)] = {"lv": lv, "id": 0, "selectIds": cands}
+        return slots
+
+    def _load_state(self):
+        if not os.path.exists(SAVE_FILE_PATH):
+            return
+        try:
+            with open(SAVE_FILE_PATH, "r", encoding="utf-8") as f:
+                st = json.load(f)
+            if isinstance(st.get("builds"), list):
+                self.builds = st["builds"]
+            if isinstance(st.get("unlock_pawn_ids"), list):
+                self.unlock_pawn_ids = st["unlock_pawn_ids"]
+            if isinstance(st.get("pawn_slots"), dict):
+                self.pawn_slots = st["pawn_slots"]
+            if isinstance(st.get("armys"), list):
+                self.armys = st["armys"]
+            if isinstance(st.get("owned_cells"), list):
+                self.owned_cells = st["owned_cells"]
+            if isinstance(st.get("seq"), int):
+                self._seq = st["seq"]
+        except Exception:
+            pass
+
+    def _save_state(self):
+        try:
+            with open(SAVE_FILE_PATH, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "builds": self.builds,
+                        "unlock_pawn_ids": self.unlock_pawn_ids,
+                        "pawn_slots": self.pawn_slots,
+                        "armys": self.armys,
+                        "owned_cells": self.owned_cells,
+                        "seq": self._seq,
+                    },
+                    f,
+                    ensure_ascii=False,
+                    indent=2,
+                )
+        except Exception:
+            pass
 
     def _next_id(self):
         self._seq += 1
@@ -151,6 +183,7 @@ class GameServerState:
                     "builds": self.builds,
                     "unlockPawnIds": self.unlock_pawn_ids,
                     "unlockEquipIds": [],
+                    "pawnSlots": self.pawn_slots,
                 }
                 world_obj = {
                     "mapId": 13,
@@ -196,14 +229,26 @@ class GameServerState:
                     "data": {
                         "cells": {
                             self.uid: {"indexs1": [], "indexs2": [], "cities": []}
-                        }
+                        },
+                        "ownedCells": self.owned_cells,
                     },
                 }
 
             if route == "game/HD_GetAreaInfo":
                 req_idx = payload.get("index") or MAIN_CITY_INDEX
                 is_main = req_idx == MAIN_CITY_INDEX
-                if is_main:
+                is_owned = req_idx in self.owned_cells
+                if req_idx in self.active_battles:
+                    return {"ecode": 0, "err": "", "data": {"data": self.active_battles[req_idx]}}
+                if is_main or is_owned:
+                    # Only heal armies actually stationed at main city
+                    if is_main:
+                        for a in self.armys:
+                            if a.get("index") == MAIN_CITY_INDEX:
+                                for p in a.get("pawns", []):
+                                    mhp = self.cfg.get_pawn_max_hp(p["id"], p.get("lv", 1))
+                                    p["hp"] = [mhp, mhp]
+                    stationed = [a for a in self.armys if a.get("index") == req_idx]
                     return {
                         "ecode": 0,
                         "err": "",
@@ -211,10 +256,10 @@ class GameServerState:
                             "data": {
                                 "index": req_idx,
                                 "owner": self.uid,
-                                "cityId": 1001,
-                                "hp": [100, 100],
-                                "builds": self.builds,
-                                "armys": self.armys,
+                                "cityId": 1001 if is_main else 0,
+                                "hp": [100, 100] if is_main else [1, 1],
+                                "builds": self.builds if is_main else [],
+                                "armys": stationed,
                                 "battle": None,
                                 "isBattleEndTime": False,
                                 "useBuildSkinMap": {},
@@ -312,6 +357,7 @@ class GameServerState:
                         b["lv"] = (b.get("lv") or 1) + 1
                         new_lv = b["lv"]
                         break
+                self._save_state()
                 return {
                     "ecode": 0,
                     "err": "",
@@ -330,6 +376,7 @@ class GameServerState:
                     "lv": 1,
                 }
                 self.builds.append(nb)
+                self._save_state()
                 return {
                     "ecode": 0,
                     "err": "",
@@ -360,17 +407,21 @@ class GameServerState:
                     }
                     self.armys.append(tgt)
                 n_p = len(tgt["pawns"])
+                p_id = payload.get("id")
+                max_hp = self.cfg.get_pawn_max_hp(p_id, 1)
                 np = {
                     "index": d_idx,
                     "uid": f"p_{self._next_id()}",
                     "point": {"x": 1 + (n_p % 5), "y": 1 + (n_p // 5)},
-                    "id": payload.get("id"),
+                    "id": p_id,
                     "lv": 1,
                     "skinId": 0,
                     "curAnger": 0,
+                    "hp": [max_hp, max_hp],
                     "treasures": [],
                 }
                 tgt["pawns"].append(np)
+                self._save_state()
                 return {
                     "ecode": 0,
                     "err": "",
@@ -383,7 +434,280 @@ class GameServerState:
                     "clientSync": {"type": "updateArmy", "index": d_idx, "army": tgt},
                 }
 
-            if route in ("game/HD_CheckArmyName", "game/HD_OccupyCell", "game/HD_MoveCellArmy"):
+            if route == "game/HD_MoveAreaPawns":
+                army_uid = payload.get("armyUid")
+                moved = payload.get("pawns") or []
+                for a in self.armys:
+                    if a["uid"] == army_uid:
+                        for mp in moved:
+                            for p in a["pawns"]:
+                                if p["uid"] == mp.get("uid") and mp.get("point"):
+                                    p["point"] = mp["point"]
+                        break
+                self._save_state()
+                return {"ecode": 0, "err": "", "data": {}}
+
+            if route == "game/HD_UseUpScrollUpPawnLv":
+                army_uid = payload.get("armyUid")
+                p_uid = payload.get("uid")
+                for a in self.armys:
+                    if a["uid"] == army_uid:
+                        for p in a["pawns"]:
+                            if p["uid"] == p_uid:
+                                new_lv = (p.get("lv") or 1) + 1
+                                p["lv"] = new_lv
+                                max_hp = self.cfg.get_pawn_max_hp(p["id"], new_lv)
+                                p["hp"] = [max_hp, max_hp]
+                                break
+                        break
+                self._save_state()
+                return {"ecode": 0, "err": "", "data": {}}
+
+            if route == "game/HD_OccupyCell":
+                target = payload.get("target")
+                uids = payload.get("uids") or []
+                indexs = payload.get("indexs") or []
+                army_uid = uids[0] if uids else ""
+                start_idx = indexs[0] if indexs else MAIN_CITY_INDEX
+                army_name = "Đội 1"
+                role_id = 3101
+                atk_army = None
+                for a in self.armys:
+                    if a["uid"] == army_uid:
+                        army_name = a.get("name") or army_name
+                        if a.get("pawns"):
+                            role_id = a["pawns"][0].get("id") or 3101
+                        atk_army = json.loads(json.dumps(a))
+                        atk_army["index"] = target
+                        atk_army["enterDir"] = 2
+                        atk_army["state"] = 2
+                        break
+
+                # Build defender NPC army from meta
+                attr = meta.get("landAttr") or {}
+                j_hp = meta.get("jsonHp") or []
+                land_type = meta.get("landType") or 3
+                is_boss = attr.get("hp") == -1
+                if is_boss:
+                    area_hp = [-1, -1]
+                elif len(j_hp) >= 2:
+                    area_hp = [j_hp[0] or 1, j_hp[1] or 1]
+                else:
+                    hp_val = attr.get("hp") or 1
+                    area_hp = [hp_val, hp_val]
+                armys_str = (
+                    attr.get(f"armys_{land_type}")
+                    or attr.get("armys_3")
+                    or attr.get("armys_4")
+                    or attr.get("armys_5")
+                    or "4101,5_4,1"
+                )
+                npc_pawns = []
+                for pidx, tok in enumerate(armys_str.split("|")):
+                    ps = tok.split(",")
+                    if len(ps) >= 3:
+                        xy = ps[1].split("_")
+                        npc_pawns.append({
+                            "index": target,
+                            "uid": f"npc_p_{target}_{pidx}",
+                            "point": {"x": int(xy[0]), "y": int(xy[1])},
+                            "id": int(ps[0]),
+                            "lv": int(ps[2]),
+                            "skinId": 0,
+                            "curAnger": 0,
+                            "treasures": [],
+                        })
+                if is_boss and npc_pawns:
+                    eq = self.cfg.get_boss_random_equip(npc_pawns[0]["id"], target)
+                    if eq:
+                        npc_pawns[0]["equip"] = eq
+                battle_armys = [{
+                    "index": target,
+                    "uid": f"npc_army_{target}",
+                    "name": "NPC",
+                    "pawns": npc_pawns,
+                    "drillPawns": [],
+                    "curingPawns": [],
+                    "state": 2,
+                    "enterDir": 0,
+                    "owner": "",
+                }]
+                if atk_army:
+                    battle_armys.append(atk_army)
+
+                # Build fighters list matching ArtofwarServer.battleBegin
+                fighters = []
+                for p in npc_pawns:
+                    atk_spd = self.cfg.get_pawn_attack_speed(p["id"])
+                    pt = p.get("point") or {"x": 5, "y": 4}
+                    dist = abs(pt["x"] - 0) + abs(pt["y"] - 4)
+                    fighters.append({
+                        "uid": p["uid"],
+                        "camp": 1,
+                        "score": 100 * atk_spd + max(0, 99 - dist),
+                    })
+                if atk_army:
+                    for p in atk_army.get("pawns", []):
+                        atk_spd = self.cfg.get_pawn_attack_speed(p["id"])
+                        fighters.append({
+                            "uid": p["uid"],
+                            "camp": 2,
+                            "score": atk_spd + 100000,
+                        })
+                fighters.sort(key=lambda x: x["score"], reverse=True)
+                for idx_f, f in enumerate(fighters, start=1):
+                    f.pop("score", None)
+                    f["attackIndex"] = idx_f
+                    f["enterIndex"] = idx_f
+
+                battle_area = {
+                    "index": target,
+                    "owner": "",
+                    "cityId": 0,
+                    "hp": area_hp,
+                    "builds": [],
+                    "armys": battle_armys,
+                    "battle": {
+                        "fps": 15,
+                        "checkFrameCount": 0,
+                        "currentFrameIndex": 0,
+                        "mul": 1,
+                        "upSpeedFrame": 0,
+                        "battleTime": 0,
+                        "camp": 1,
+                        "randSeed": 12345 + target,
+                        "fighters": fighters,
+                        "attackerArmyAcc": 1,
+                        "defenderArmyAcc": 1,
+                        "accAttackIndex": len(fighters),
+                    },
+                    "isBattleEndTime": False,
+                    "useBuildSkinMap": {},
+                }
+                self.active_battles[target] = battle_area
+                march_uid = f"march_{self._next_id()}"
+                return {
+                    "ecode": 0,
+                    "err": "",
+                    "data": {},
+                    "clientSync": {
+                        "type": "occupyMarch",
+                        "march": {
+                            "uid": march_uid,
+                            "owner": self.uid,
+                            "armyUid": army_uid,
+                            "armyName": army_name,
+                            "roleId": role_id,
+                            "armyIndex": start_idx,
+                            "startIndex": start_idx,
+                            "targetIndex": target,
+                            "needTime": 2500,
+                            "surplusTime": 2500,
+                        },
+                        "battleArea": battle_area,
+                    },
+                }
+
+            if route == "game/HD_OfflineBattleEnd":
+                target = payload.get("index")
+                win = bool(payload.get("win"))
+                pawn_hps = payload.get("pawnHps") or {}  # {uid: [cur, max]}
+                battle_area = self.active_battles.pop(target, None)
+                if win and target is not None and target not in self.owned_cells:
+                    self.owned_cells.append(target)
+
+                # Update attacking army position and surviving HP
+                for a in self.armys:
+                    updated_for_army = False
+                    for p in a.get("pawns", []):
+                        if p["uid"] in pawn_hps:
+                            hp_pair = pawn_hps[p["uid"]]
+                            if isinstance(hp_pair, list) and len(hp_pair) >= 2:
+                                p["hp"] = [max(1, int(hp_pair[0])), int(hp_pair[1])]
+                            updated_for_army = True
+                    if updated_for_army and win and target is not None:
+                        a["index"] = target
+                        for p in a.get("pawns", []):
+                            p["index"] = target
+                        a["state"] = 0
+
+                self._save_state()
+                if win:
+                    stationed = [a for a in self.armys if a.get("index") == target]
+                    area_data = {
+                        "index": target,
+                        "owner": self.uid,
+                        "cityId": 0,
+                        "hp": [1, 1],
+                        "builds": [],
+                        "armys": stationed,
+                        "battle": None,
+                        "isBattleEndTime": False,
+                        "useBuildSkinMap": {},
+                    }
+                else:
+                    area_data = battle_area or {
+                        "index": target,
+                        "owner": "",
+                        "cityId": 0,
+                        "hp": [1, 1],
+                        "builds": [],
+                        "armys": [],
+                        "battle": None,
+                        "isBattleEndTime": False,
+                        "useBuildSkinMap": {},
+                    }
+                    area_data["battle"] = None
+                    area_data["armys"] = [a for a in area_data.get("armys", []) if a.get("owner") == ""]
+                return {
+                    "ecode": 0,
+                    "err": "",
+                    "data": {},
+                    "clientSync": {
+                        "type": "battleEnd",
+                        "index": target,
+                        "win": win,
+                        "battleEndData": {
+                            "attacker": self.uid,
+                            "data": area_data,
+                            "treasures": [],
+                            "noTreasureByNotStamina": False,
+                            "fullLostCount": 0,
+                        },
+                    },
+                }
+
+            if route == "game/HD_StudySelect":
+                lv = payload.get("lv")
+                pid = payload.get("id")
+                key = str(lv)
+                if key in self.pawn_slots and pid:
+                    self.pawn_slots[key]["id"] = int(pid)
+                    self.pawn_slots[key]["selectIds"] = []
+                    if int(pid) not in self.unlock_pawn_ids:
+                        self.unlock_pawn_ids.append(int(pid))
+                    self._save_state()
+                return {
+                    "ecode": 0,
+                    "err": "",
+                    "data": {"slots": self.pawn_slots},
+                }
+
+            if route == "game/HD_CeriResetSelect":
+                lv = payload.get("lv")
+                key = str(lv)
+                excluded = [s["id"] for s in self.pawn_slots.values() if s.get("id")]
+                cands = self.cfg.get_pawn_candidates_for_slot_lv(lv, exclude_ids=excluded, count=3)
+                if key in self.pawn_slots:
+                    self.pawn_slots[key]["selectIds"] = cands
+                    self._save_state()
+                return {
+                    "ecode": 0,
+                    "err": "",
+                    "data": {"selectIds": cands},
+                }
+
+            if route in ("game/HD_CheckArmyName", "game/HD_MoveCellArmy"):
                 return {"ecode": 0, "err": "", "data": {}}
 
             # Unhandled route: let client fill default proto S2C

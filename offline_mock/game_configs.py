@@ -9,6 +9,7 @@ _CONFIG_FILES = {
     "landAttr": os.path.join(ASSETS_IMPORT_DIR, "11", "11874ed4-5500-49f4-aa65-8f7757275cb2.json"),
     "buildBase": os.path.join(ASSETS_IMPORT_DIR, "f6", "f63b8949-ec08-47cb-8b52-c3d6e51e335e.json"),
     "pawnBase": os.path.join(ASSETS_IMPORT_DIR, "96", "96f23cac-a3b4-4faa-a511-5ad085735cc0.json"),
+    "pawnAttr": os.path.join(ASSETS_IMPORT_DIR, "1d", "1d61cff8-a9d1-4e11-a5aa-a763545ef491.json"),
 }
 
 
@@ -30,6 +31,42 @@ class GameConfigs:
         self.land_attr = _load_json_asset(_CONFIG_FILES["landAttr"])
         self.build_base = _load_json_asset(_CONFIG_FILES["buildBase"])
         self.pawn_base = _load_json_asset(_CONFIG_FILES["pawnBase"])
+        self.pawn_base_map = {it["id"]: it for it in self.pawn_base if "id" in it}
+        self.pawn_attr = {it["id"]: it for it in _load_json_asset(_CONFIG_FILES["pawnAttr"]) if "id" in it}
+
+    def get_pawn_max_hp(self, pawn_id, lv=1):
+        key = int(pawn_id) * 1000 + int(lv or 1)
+        item = self.pawn_attr.get(key)
+        if item and item.get("hp"):
+            return int(item["hp"])
+        return 135
+
+    def get_pawn_attack_speed(self, pawn_id):
+        item = self.pawn_base_map.get(int(pawn_id))
+        if item and item.get("attack_speed"):
+            return int(item["attack_speed"])
+        return 6
+
+    def get_pawn_candidates_for_slot_lv(self, slot_lv, exclude_ids=None, count=3):
+        excluded = set(exclude_ids or [])
+        target_str = str(slot_lv)
+        cands = []
+        for item in self.pawn_base:
+            pid = item.get("id")
+            if not pid or pid in excluded or pid == 3405:
+                continue
+            if (item.get("type") or 0) >= 10:  # skip machines
+                continue
+            lvs = [x.strip() for x in str(item.get("need_build_lv") or "").split(",") if x.strip()]
+            if target_str in lvs:
+                cands.append(pid)
+        if not cands:
+            cands = [
+                it["id"] for it in self.pawn_base
+                if it.get("id") and it["id"] not in excluded and (it.get("type") or 0) < 10 and it["id"] != 3405
+            ]
+        random.shuffle(cands)
+        return cands[:count]
 
     def get_initial_builds(self, city_index):
         """Return default city buildings that have no prerequisite conditions."""
@@ -66,8 +103,21 @@ class GameConfigs:
         if not cands:
             return None
         picked = random.choice(cands)
+        attrs = []
+        atk_str = str(picked.get("attack") or "").strip()
+        if atk_str and "," in atk_str:
+            parts = atk_str.split(",")
+            lo, hi = int(parts[0]), int(parts[1])
+            attrs.append({"attr": [0, 2, random.randint(min(lo, hi), max(lo, hi)), 0, 0]})
+        hp_str = str(picked.get("hp") or "").strip()
+        if hp_str and "," in hp_str:
+            parts = hp_str.split(",")
+            lo, hi = int(parts[0]), int(parts[1])
+            attrs.append({"attr": [0, 1, random.randint(min(lo, hi), max(lo, hi)), 0, 0]})
+        if not attrs:
+            attrs.append({"attr": [0, 2, 5, 0, 0]})
         return {
             "uid": f"eq_boss_{req_index}_{picked['id']}",
             "id": picked["id"],
-            "attrs": [{"attr": [1, 5]}],
+            "attrs": attrs,
         }

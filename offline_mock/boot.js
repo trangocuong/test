@@ -5,6 +5,7 @@
     var SERVER_URL = 'http://127.0.0.1:8080';
     var USER_STORAGE_KEY = '__JWM_OFFLINE_USER_V1__';
     var mainCityIndex = 312 * 600 + 286;
+    var ownedCellsCache = [];
 
     function sendLog(kind, msg, extra) {
         try {
@@ -12,7 +13,7 @@
             xhr.open('POST', SERVER_URL + '/log', true);
             xhr.setRequestHeader('Content-Type', 'application/json');
             xhr.send(JSON.stringify({ kind: kind, msg: msg, extra: extra || null }));
-        } catch (e) {}
+        } catch (e) { }
     }
 
     sendLog('BOOT', 'Thin client boot.js loaded -> ' + SERVER_URL);
@@ -30,6 +31,9 @@
             var u = String(this.__jwmUrl || '');
             if (u.indexOf('http://127.0.0.1') === -1 && (u.indexOf('http://') === 0 || u.indexOf('https://') === 0)) {
                 sendLog('HTTP_INTERCEPT', u);
+                if (u.indexOf('errorReport') !== -1) {
+                    sendLog('ERROR_REPORT', String(arguments[0] || '').slice(0, 3000));
+                }
                 var self = this;
                 setTimeout(function () {
                     var fakeResp = JSON.stringify({
@@ -48,7 +52,7 @@
                         Object.defineProperty(self, 'status', { value: 200, configurable: true });
                         Object.defineProperty(self, 'responseText', { value: fakeResp, configurable: true });
                         Object.defineProperty(self, 'response', { value: fakeResp, configurable: true });
-                    } catch (e) {}
+                    } catch (e) { }
                     if (typeof self.onreadystatechange === 'function') self.onreadystatechange();
                     if (typeof self.onload === 'function') self.onload();
                 }, 20);
@@ -64,7 +68,7 @@
                 var m = window.__require('GameHelper');
                 return (m && (m.gameHpr || (m.default && m.default.gameHpr))) || null;
             }
-        } catch (e) {}
+        } catch (e) { }
         return window.gameHpr || null;
     }
 
@@ -107,12 +111,12 @@
                     return parsed;
                 }
             }
-        } catch (e) {}
+        } catch (e) { }
         return def;
     }
 
     function saveMockUser(u) {
-        try { localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(u)); } catch (e) {}
+        try { localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(u)); } catch (e) { }
     }
 
     var mockUser = loadMockUser();
@@ -142,7 +146,7 @@
                     };
                 }
             });
-        } catch (e) {}
+        } catch (e) { }
     }
 
     function sanitizeProtoData(obj) {
@@ -188,8 +192,49 @@
                             area.addArmy(sync.army);
                         }
                     }
+                } else if (sync.type === 'occupyMarch' && gh && gh.world && typeof gh.world.OnUpdateWorldInfo === 'function') {
+                    gh.world.OnUpdateWorldInfo({ list: [{ type: 13, data_13: sync.march }] });
+                    setTimeout(function () {
+                        try {
+                            var tgtIdx = sync.march && sync.march.targetIndex;
+                            gh.world.OnUpdateWorldInfo({
+                                list: [
+                                    { type: 14, data_14: sync.march },
+                                    { type: 17, data_17: { index: tgtIdx, isBattle: true } }
+                                ]
+                            });
+                            var startBattleInArea = function (arB, fromReq) {
+                                if (!arB) return;
+                                if (!fromReq && ac && typeof ac.OnUpdateAreaInfo === 'function') {
+                                    ac.OnUpdateAreaInfo({ type: 15, index: tgtIdx, data_15: sync.battleArea });
+                                }
+                            };
+                            if (ac) {
+                                var existing = ac.getArea(tgtIdx);
+                                if (existing) startBattleInArea(existing, false);
+                                else if (typeof ac.reqAreaInfo === 'function') {
+                                    ac.reqAreaInfo(tgtIdx).then(function (arB) { startBattleInArea(arB, true); });
+                                }
+                            }
+                        } catch (eM) { sendLog('ERR', 'battle=' + String(eM)); }
+                    }, (sync.march && sync.march.needTime) || 2500);
+                } else if (sync.type === 'battleEnd' && gh && gh.world) {
+                    var tgtEnd = sync.index;
+                    if (typeof gh.world.OnUpdateWorldInfo === 'function') {
+                        var wList = [{ type: 17, data_17: { index: tgtEnd, isBattle: false } }];
+                        if (sync.win) {
+                            wList.push({ type: 1, data_1: { index: tgtEnd, owner: mockUser.uid, cityId: 0 } });
+                        }
+                        gh.world.OnUpdateWorldInfo({ list: wList });
+                    }
+                    if (ac) {
+                        var arEnd = ac.getArea(tgtEnd);
+                        if (arEnd && typeof arEnd.battleEnd === 'function') {
+                            arEnd.battleEnd(sync.battleEndData);
+                        }
+                    }
                 }
-            } catch (e) {}
+            } catch (e) { }
         }, 30);
     }
 
@@ -235,14 +280,26 @@
                     var res = origUnc.apply(this, arguments);
                     var mx = mainCityIndex % 600;
                     var my = Math.floor(mainCityIndex / 600);
-                    if (mx >= cx && mx < cx + 100 && my >= cy && my < cy + 100) {
-                        if (res.playerCells.indexOf(mainCityIndex) === -1) res.playerCells.push(mainCityIndex);
-                        res.citiesMap[mainCityIndex] = 1;
-                    }
+                    [0, 1, 600, 601].forEach(function (off) {
+                        var cellIdx = mainCityIndex + off;
+                        var ix = cellIdx % 600;
+                        var iy = Math.floor(cellIdx / 600);
+                        if (ix >= cx && ix < cx + 100 && iy >= cy && iy < cy + 100) {
+                            if (res.playerCells.indexOf(cellIdx) === -1) res.playerCells.push(cellIdx);
+                            if (off === 0) res.citiesMap[cellIdx] = 1;
+                        }
+                    });
+                    ownedCellsCache.forEach(function (idx) {
+                        var ix = idx % 600;
+                        var iy = Math.floor(idx / 600);
+                        if (ix >= cx && ix < cx + 100 && iy >= cy && iy < cy + 100) {
+                            if (res.playerCells.indexOf(idx) === -1) res.playerCells.push(idx);
+                        }
+                    });
                     return res;
                 };
             }
-        } catch (e) {}
+        } catch (e) { }
     }
 
     function hookApp() {
@@ -261,11 +318,11 @@
                     };
                 }
             }
-        } catch (e) {}
+        } catch (e) { }
 
         gh.net.isConnected = function () { return true; };
         gh.net.connect = function () { return Promise.resolve({ err: null }); };
-        gh.net.disconnect = function () {};
+        gh.net.disconnect = function () { };
         gh.net.send = function (route, payload) {
             sendLog('NET_SEND', route + ' payload=' + JSON.stringify(payload || {}));
         };
@@ -275,9 +332,9 @@
             sendLog('NET_REQ', r + ' payload=' + JSON.stringify(payload || {}));
 
             var meta = null;
-            if (r === 'game/HD_GetAreaInfo') {
+            if (r === 'game/HD_GetAreaInfo' || r === 'game/HD_OccupyCell') {
                 try {
-                    var reqIdx = (payload && payload.index) || mainCityIndex;
+                    var reqIdx = (payload && (payload.index || payload.target)) || mainCityIndex;
                     var cellN = gh.world && gh.world.getMapCellByIndex(reqIdx);
                     if (cellN) {
                         meta = {
@@ -286,11 +343,17 @@
                             jsonHp: typeof cellN.getJsonHp === 'function' ? cellN.getJsonHp() : null
                         };
                     }
-                } catch (eMeta) {}
+                } catch (eMeta) { }
             }
 
             return callServerRpc(r, payload, meta).then(function (resp) {
                 if (resp && resp.clientSync) applyClientSync(resp.clientSync);
+
+                if (r === 'game/HD_GetMapChunk' && resp && resp.data && Array.isArray(resp.data.ownedCells)) {
+                    resp.data.ownedCells.forEach(function (idx) {
+                        if (ownedCellsCache.indexOf(idx) === -1) ownedCellsCache.push(idx);
+                    });
+                }
 
                 if (r === 'game/HD_Entry' && resp && resp.data && resp.data.rst && resp.data.rst.player) {
                     mainCityIndex = resp.data.rst.player.mainCityIndex || mainCityIndex;
@@ -302,7 +365,7 @@
                             resp.data.rst.world = window.proto.WorldInfo.create(resp.data.rst.world);
                             resp.data.rst.world.gameOver = null;
                         }
-                    } catch (ePr) {}
+                    } catch (ePr) { }
                 }
 
                 if (r === 'lobby/HD_BuyPawnSkin' && payload && payload.id) {
@@ -324,7 +387,7 @@
                         if ('voucher' in defaultData) defaultData.voucher = mockUser.voucher;
                         if ('warToken' in defaultData) defaultData.warToken = mockUser.warToken;
                     }
-                } catch (eDef) {}
+                } catch (eDef) { }
                 return { ecode: 0, err: '', data: defaultData };
             });
         };
@@ -364,10 +427,112 @@
                         LCls.prototype.__jwmMode = true;
                         var origMode = LCls.prototype.updateModeInfo;
                         LCls.prototype.updateModeInfo = function () {
-                            try { return origMode.apply(this, arguments); } catch (e) {}
+                            try { return origMode.apply(this, arguments); } catch (e) { }
                         };
                     }
-                } catch (eL) {}
+                } catch (eL) { }
+
+                // Wrap SelectArmy prototype + dump createPawnToLv once ready
+                if (!window.__JWM_SA_PROTO__) {
+                    try {
+                        var saMod = window.__require && window.__require('SelectArmy');
+                        var saCls = saMod && (saMod.default || saMod);
+                        if (saCls && saCls.prototype) {
+                            window.__JWM_SA_PROTO__ = true;
+                            ['onEnter', 'updateArmys'].forEach(function (fn) {
+                                if (typeof saCls.prototype[fn] === 'function') {
+                                    var origFn = saCls.prototype[fn];
+                                    saCls.prototype[fn] = function () {
+                                        try { return origFn.apply(this, arguments); }
+                                        catch (err) { sendLog('SA_' + fn.toUpperCase() + '_ERR', String(err && err.stack ? err.stack : err)); throw err; }
+                                    };
+                                }
+                            });
+                            sendLog('SA_PROTO_WRAPPED', 'SelectArmy');
+                        }
+                    } catch (eSAP) { }
+                }
+                if (!window.__JWM_BATTLE_HOOK__) {
+                    var ghP = getGameHpr();
+                    if (ghP && ghP.isEnterWorld && ghP.world && ghP.world.areaCenter && typeof ghP.world.areaCenter.reqAreaInfo === 'function') {
+                        window.__JWM_BATTLE_HOOK__ = true;
+                        try {
+                            var arObjMod = window.__require && window.__require('AreaObj');
+                            var AClsP = arObjMod && (arObjMod.default || arObjMod) && (arObjMod.default || arObjMod).prototype;
+                            if (AClsP && typeof AClsP.battleEndByLocal === 'function' && !AClsP.__jwmBEL) {
+                                AClsP.__jwmBEL = true;
+                                var origBEL = AClsP.battleEndByLocal;
+                                AClsP.battleEndByLocal = function () {
+                                    var idxB = this.index;
+                                    var isOfflineRealBattle = idxB > 0 && this.fspModel && this.fspModel.battleController && !this.battleEndData;
+                                    var win = false;
+                                    var pawnHps = {};
+                                    if (isOfflineRealBattle) {
+                                        try {
+                                            var myUid = (ghP && typeof ghP.getUid === 'function' ? ghP.getUid() : mockUser.uid);
+                                            var fighters = this.fspModel.battleController.getFighters() || [];
+                                            var hasAlivePlayer = false;
+                                            var hasAliveEnemy = false;
+                                            fighters.forEach(function (f) {
+                                                var ent = f.entity;
+                                                if (!ent) return;
+                                                var dead = typeof f.isDie === 'function' ? f.isDie() : (f.hp <= 0);
+                                                if (ent.owner === myUid) {
+                                                    if (!dead) hasAlivePlayer = true;
+                                                    if (ent.uid) {
+                                                        var curHp = typeof f.hp === 'number' ? f.hp : (ent.curHp || 1);
+                                                        var maxHp = typeof f.maxHp === 'number' ? f.maxHp : (ent.maxHp || 135);
+                                                        pawnHps[ent.uid] = [dead ? 1 : Math.max(1, Math.ceil(curHp)), Math.max(1, Math.ceil(maxHp))];
+                                                    }
+                                                } else if (!dead) {
+                                                    hasAliveEnemy = true;
+                                                }
+                                            });
+                                            win = hasAlivePlayer && !hasAliveEnemy;
+                                        } catch (eRes) { sendLog('BATTLE_RES_ERR', String(eRes)); }
+                                    }
+                                    var rBEL = origBEL.apply(this, arguments);
+                                    if (isOfflineRealBattle) {
+                                        sendLog('OFFLINE_BATTLE_END', 'idx=' + idxB + ' win=' + win + ' pawns=' + JSON.stringify(pawnHps));
+                                        callServerRpc('game/HD_OfflineBattleEnd', {
+                                            index: idxB,
+                                            win: win,
+                                            pawnHps: pawnHps
+                                        }).then(function (resp) {
+                                            if (resp && resp.clientSync) applyClientSync(resp.clientSync);
+                                        });
+                                    }
+                                    return rBEL;
+                                };
+                                sendLog('BATTLE_HOOK_OK', 'AreaObj.battleEndByLocal wrapped');
+                            }
+                        } catch (eAM) { sendLog('BATTLE_HOOK_ERR', String(eAM)); }
+                    }
+                }
+                if (typeof cc !== 'undefined' && cc.Node && cc.Node.prototype && !cc.Node.prototype.__jwmAddChild) {
+                    cc.Node.prototype.__jwmAddChild = true;
+                    var origAC = cc.Node.prototype.addChild;
+                    cc.Node.prototype.addChild = function (child) {
+                        try {
+                            if (child && child.name && child.name.indexOf('SelectArmy') !== -1 && child._components) {
+                                child._components.forEach(function (c0) {
+                                    ['onEnter', 'updateArmys'].forEach(function (fn) {
+                                        if (typeof c0[fn] === 'function' && !c0['__jwm_' + fn]) {
+                                            c0['__jwm_' + fn] = true;
+                                            if (fn === 'updateArmys') sendLog('SA_UA_TAIL', c0[fn].toString().slice(2000, 4500));
+                                            var origFn = c0[fn];
+                                            c0[fn] = function () {
+                                                try { return origFn.apply(this, arguments); }
+                                                catch (err) { sendLog('SA_' + fn.toUpperCase() + '_ERR', String(err && err.stack ? err.stack : err)); throw err; }
+                                            };
+                                        }
+                                    });
+                                });
+                            }
+                        } catch (eAC) { }
+                        return origAC.apply(this, arguments);
+                    };
+                }
 
                 // Wrap ctrlMgr.goto to hardenUser & hookProtoHelper
                 var appCtrl = canvas._components && canvas._components[0];
@@ -375,9 +540,23 @@
                     var origGoto = appCtrl.ctrlMgr.goto;
                     appCtrl.ctrlMgr.__jwmGoto = true;
                     appCtrl.ctrlMgr.goto = function () {
-                        try { hookProtoHelper(); hardenUser(getGameHpr()); } catch (eH) {}
+                        try { hookProtoHelper(); hardenUser(getGameHpr()); } catch (eH) { }
                         return origGoto.apply(this, arguments);
                     };
+                }
+
+                // Check if SelectArmyPnl is open and dump its updateArmys tail + onEnter
+                var vnSA = canvas.getChildByName('View');
+                if (vnSA && vnSA.children && !window.__JWM_SA_DUMPED__) {
+                    vnSA.children.forEach(function (ch) {
+                        if (ch.name.indexOf('SelectArmy') !== -1 && ch._components) {
+                            window.__JWM_SA_DUMPED__ = true;
+                            ch._components.forEach(function (c0) {
+                                if (typeof c0.updateArmys === 'function') sendLog('SA_UA_TAIL', c0.updateArmys.toString().slice(2000, 4500));
+                                if (typeof c0.onEnter === 'function') sendLog('SA_OE_FULL', c0.onEnter.toString().slice(0, 3500));
+                            });
+                        }
+                    });
                 }
 
                 // Auto-login on LoginWind
@@ -387,9 +566,9 @@
                     for (var i = 0; i < comps.length; i++) {
                         if (typeof comps[i].login === 'function') {
                             window.__JWM_AUTO_LOGIN__ = true;
-                            try { localStorage.setItem('account_token', 'offline_token_100001'); } catch (e) {}
+                            try { localStorage.setItem('account_token', 'offline_token_100001'); } catch (e) { }
                             setTimeout((function (c) {
-                                return function () { try { c.login(); } catch (e) {} };
+                                return function () { try { c.login(); } catch (e) { } };
                             })(comps[i]), 500);
                             break;
                         }
@@ -418,16 +597,24 @@
                                                 var vn = canvas.getChildByName('View');
                                                 var bits = vn ? vn.children.map(function (x) { return x.name + ':' + x.active; }).join(',') : 'none';
                                                 sendLog('MAP_SNAP', 'isEnterWorld=' + (ghS && ghS.isEnterWorld) + ' view=' + bits);
-                                            } catch (eS) {}
+                                                if (ghS && ghS.world) {
+                                                    if (typeof ghS.world.updateMainCityRangeCell === 'function') sendLog('WM_RANGE_CELL', ghS.world.updateMainCityRangeCell.toString().slice(0, 2000));
+                                                    var c287 = ghS.world.getMapCellByPoint({ x: 287, y: 312 });
+                                                    if (c287) sendLog('CELL_287_312', JSON.stringify({ idx: c287.index, owner: c287.owner, cityId: c287.cityId, isOneAlli: c287.isOneAlliance() }));
+                                                    if (ghS.world.areaCenter && typeof ghS.world.areaCenter.reqAreaInfo === 'function') {
+                                                        sendLog('AC_REQAREAINFO', ghS.world.areaCenter.reqAreaInfo.toString().slice(0, 2500));
+                                                    }
+                                                }
+                                            } catch (eS) { }
                                         }, 8000);
                                     }
-                                } catch (eA) {}
+                                } catch (eA) { }
                             }, 3500);
                             break;
                         }
                     }
                 }
-            } catch (e) {}
+            } catch (e) { }
         }, 500);
     }
 })();

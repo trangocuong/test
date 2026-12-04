@@ -1,0 +1,6 @@
+jwm.v4.6.0/
+JWM_Mod_Installer_extracted/
+offline_mock/captured_logs.jsonl
+offline_mock/save_state.json
+offline_mock/__pycache__/
+*.pyc
