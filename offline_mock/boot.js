@@ -204,7 +204,6 @@
                     if (xhr.status >= 200 && xhr.status < 300) {
                         try {
                             var resp = JSON.parse(xhr.responseText);
-                            sendLog('RPC_OK', route + ' hasData=' + !!(resp && resp.data !== null));
                             resolve(resp);
                             return;
                         } catch (e) { sendLog('RPC_PARSE_ERR', route + ' ' + String(e)); }

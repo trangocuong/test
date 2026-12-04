@@ -116,6 +116,20 @@ class GameServerState:
             if route == "lobby/HD_GetGameRecordOne":
                 return {"ecode": 0, "err": "", "data": {"data": None}}
 
+            if route == "lobby/HD_GetWeeklyRecommendShop":
+                return {
+                    "ecode": 0,
+                    "err": "",
+                    "data": {
+                        "pawnSkinIds": [],
+                        "buildSkinIds": [],
+                        "citySkinIds": [],
+                        "headIconIds": [],
+                        "chatEmojiIds": [],
+                        "nextSurplusTime": 86400000,
+                    },
+                }
+
             if route == "game/HD_Entry":
                 sid_val = payload.get("sid") or 1
                 player_obj = {
